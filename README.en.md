@@ -39,7 +39,7 @@ Start with a Linux VPS with a public IPv4 address, root access, Bash and curl. A
 **1. Install the panel.** Run this command on the VPS.
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.3/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.4/install.sh)
 ```
 
 Press Enter if the suggested public IP is correct, or enter a domain that already points to this server. When installation finishes, the terminal prints the HTTPS URL and your admin credentials.
@@ -55,6 +55,8 @@ Point the A record directly at the panel VPS. If you publish an AAAA record, poi
 ## Add another VPS
 
 Choose **Add node → Remote server** in the same panel. Enter its public IPv4 address, SSH port and root password. Verify the SSH host fingerprint and choose **Deploy and save**. The remote machine runs only the node service. Its SSH password is used for this operation only. Once deployment finishes, edit your existing subscription to include the new connections.
+
+The button shows **Deploying** and the elapsed time. Keep the page open while you wait. Initial setup may take a few minutes. The node list refreshes on success. If deployment fails, the error stays above the button. If the connection drops, reload the page and check the node list before retrying.
 
 The node list identifies the panel host, remote nodes and their egress regions. Open a node to see its egress IP, network name, ASN and reverse DNS. The panel queries the free Ping0 endpoint through the node and caches the result. Choose **Check again** for a fresh reading.
 

@@ -97,6 +97,14 @@ legend {font-size:13px;color:var(--muted)}
 .choice {display:flex;align-items:center;gap:8px;padding:4px 0}
 
 .actions {flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:8px}
+#host-key,#node-help {overflow-wrap:anywhere}
+#node-help.warn {font-size:13px}
+dialog .primary[aria-busy=true] {background:var(--accent);border-color:transparent;color:#162132;font-weight:600;cursor:progress;scroll-margin-bottom:20px;transition:none}
+dialog .primary[aria-busy=true] span {font-variant-numeric:tabular-nums;font-size:13px}
+dialog .primary[aria-busy=true]::before {content:"";width:13px;height:13px;border:2px solid #16213242;border-top-color:currentColor;border-right-color:currentColor;border-radius:50%}
+@keyframes node-spin {to {transform:rotate(1turn)}}
+@media(prefers-reduced-motion:no-preference) {dialog .primary[aria-busy=true]::before {animation:node-spin .8s linear infinite}}
+#editor button:disabled:not([aria-busy],.picker),#close:disabled {opacity:.55;cursor:default}
 .quiet {padding:8px 13px;border:1px solid var(--line);border-radius:16px}
 .warn {color:#e8c2af}
 .qr {display:block;width:160px;height:160px;image-rendering:pixelated;margin:12px auto}

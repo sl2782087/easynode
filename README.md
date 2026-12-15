@@ -39,7 +39,7 @@
 **1. 安装面板。** 在 VPS 上执行下面的命令。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.3/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.4/install.sh)
 ```
 
 提示的公网 IP 正确就按回车，也可以填写已解析到这台 VPS 的域名。安装完成后，终端会打印 HTTPS 地址、用户名和密码。
@@ -55,6 +55,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.3/in
 ## 添加另一台 VPS
 
 在同一面板选择「添加节点 → 远程服务器」，输入公网 IPv4、SSH 端口和 root 密码。核对 SSH 主机指纹后点击「部署并保存」。远程机只运行节点服务，SSH 密码仅用于本次操作。部署完成后，编辑已有订阅，勾选新线路即可。
+
+提交后，按钮会显示「部署中」和已用时间。首次部署可能需要几分钟，请保持页面打开。成功后，面板会刷新节点列表。部署失败时，错误提示会留在按钮上方。如果连接中断，请先刷新页面检查节点列表，再决定是否重试。
 
 列表会标出本机、远程节点及出口地区。想确认流量从哪里出去，可以打开节点详情查看出口 IP、网络名称、ASN 和反向域名。面板通过节点线路查询 Ping0 免费接口并缓存结果，点击「重新检测」可刷新。
 

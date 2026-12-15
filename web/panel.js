@@ -43,15 +43,20 @@ let publicURL=live?location.origin:"https://demo.invalid";
 const subUrl = sub => publicURL+"/s/"+sub.id;
 let realityDefaults={target:"www.cloudflare.com",port:30444};
 let signedIn=live?null:false;
-async function request(path, data) {
+async function fetchJSON(path, data, timeout) {
   const options=data ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)} : {};
+  if(timeout) options.signal=AbortSignal.timeout?.(timeout);
   const res=await fetch("/api/"+path,options);
   if (!res.ok) {
     if(res.status===401 && path!=="login") {signedIn=false;loginForm();}
-    throw Error((await res.text()).trim());
+    throw Object.assign(Error((await res.text()).trim()),{status:res.status});
   }
   if(res.status===204) return;
-  const state=await res.json();
+  return res.json();
+}
+async function request(path, data, timeout) {
+  const state=await fetchJSON(path,data,timeout);
+  if(state===undefined) return;
   nodes.splice(0,nodes.length,...state.nodes);
   subs.splice(0,subs.length,...state.subs);
   publicURL=state.publicURL || location.origin;
@@ -166,10 +171,10 @@ function renderList() {
   if (!data.length) $("list").insertAdjacentHTML("beforeend",'<p class="empty">'+t("没有符合条件的记录","No matching records")+'</p>');
   $("count").textContent=t("显示 "+data.length+" 项，共 "+(sub?subs:nodes).length+" 项","Showing "+data.length+" of "+(sub?subs:nodes).length);
 }
-function afterSave() {
+function afterSave(message) {
   $("dialog").close();
   renderList();
-  notice(live?t("已保存","Saved"):t("已更新预览","Preview updated"));
+  notice(message || (live?t("已保存","Saved"):t("已更新预览","Preview updated")));
 }
 function showNode(n) {
   const info=n.network;
@@ -210,6 +215,20 @@ async function realityProbe(path,data) {
   if(res.status===401){signedIn=false;loginForm();}
   if(!res.ok)throw Error((await res.text()).trim());
 }
+function nodeError(error){
+  if(error.name==="TimeoutError") return t("请求超时，请稍后重试。","Request timed out. Try again later.");
+  const message=error.message;
+  if(en) return message;
+  switch(message){
+    case "SSH handshake or password authentication failed": return "SSH 握手或认证失败，请检查 SSH 服务和 root 密码。";
+    case "Enter a remote public IPv4 address and SSH port": return "请填写远程服务器的公网 IPv4 地址和 SSH 端口。";
+    case "Another deployment is in progress": return "已有部署任务正在进行，请稍后再试。";
+    case "Saved SSH host key does not match":
+    case "SSH host key changed; verify the host": return "SSH 指纹已变化，请先核实服务器身份。";
+  }
+  if(message.startsWith("SSH connection to ")) return "无法连接 SSH，请检查服务器地址和端口。";
+  return message;
+}
 function editNode(n) {
   const field=(label,name,value,attrs="")=>'<label>'+label+'<input class="field" name="'+name+'" value="'+esc(value)+'" '+attrs+'></label>';
   dialog(n?t("编辑节点","Edit node"):t("添加节点","Add node"),'<form id="editor">'+field(t("名称","Name"),"name",n?.name||'','required maxlength="60"')+
@@ -225,7 +244,7 @@ function editNode(n) {
     ${field(t("节点监听端口（TCP）","Node listening port (TCP)"),"realityPort",n?.reality?.port||30444,'type="number" min="1" max="65535"')}
     <small>${t("更换监听端口后，请放行云安全组和系统防火墙，并刷新订阅。","Allow the new port in both firewalls and refresh your subscription after saving.")}</small>
     ${live?`<button class="quiet" type="button" id="test-target">${t("测试目标 TLS 握手","Test target TLS handshake")}</button><small id="target-status" role="status"></small>`:""}</div></details>`+
-    '<small id="node-help"></small><div class="actions">'+(n?'<button class="quiet" type="button" id="remove">'+t("移除节点","Remove node")+'</button>':'')+'<button class="primary"></button></div></form>');
+    '<small id="node-help" role="status"></small><div class="actions">'+(n?'<button class="quiet" type="button" id="remove">'+t("移除节点","Remove node")+'</button>':'')+'<button class="primary"></button></div></form>');
   const f=$("editor");
   const hasLocal=nodes.some(item=>item.local);
   configurePicker(f.mode,t("部署位置","Location"),[
@@ -236,11 +255,19 @@ function editNode(n) {
   f.host.readOnly=Boolean(n);
   f.user.readOnly=live;
   let fingerprint=n?.fingerprint||"";
-  const submit=f.querySelector(".primary");
+  const submit=f.querySelector(".primary"), help=$("node-help");
   function submitLabel(){
     submit.textContent=!live?t("保存预览","Save preview"):f.mode.value==="local"?t("保存节点","Save node"):fingerprint?t("部署并保存","Deploy and save"):t("核对 SSH 指纹","Check SSH fingerprint");
   }
-  function resetKey(){if(!n){fingerprint="";$("host-key").textContent="";}submitLabel();}
+  function showHelp(message,failed=false){
+    help.classList.toggle("warn",failed);
+    if(help.textContent!==message) help.textContent=message;
+  }
+  function resetKey(){
+    if(!n){fingerprint="";$("host-key").textContent="";showHelp(remoteHint);}
+    submitLabel();
+  }
+  const remoteHint=live?t("使用 root 登录，仅在本次部署中使用 SSH 密码。","SSH uses root and the password is used for this operation only."):t("示例数据仅在当前页面保留。","Changes last until reload.");
   f.host.oninput=resetKey;f.port.oninput=resetKey;
   function targetValue(){return f.preset.value==="custom"?f.targetName.value.trim():f.preset.value;}
   const advanced=$("reality-options");
@@ -267,20 +294,56 @@ function editNode(n) {
     f.host.required=!local;
     f.port.disabled=local;
     f.pass.required=live&&!local;
-    $("node-help").textContent=live?(local?t("使用独立的本机节点服务。","Uses a dedicated local service."):t("使用 root 登录，仅在本次部署中使用 SSH 密码。","SSH uses root and the password is used for this operation only.")):t("示例数据仅在当前页面保留。","Changes last until reload.");
+    showHelp(live&&local?t("使用独立的本机节点服务。","Uses a dedicated local service."):remoteHint);
     submitLabel();
   }
   async function verifyKey(target){
-    submit.disabled=true;
+    const result=await fetchJSON("remote/key",target,60000);
+    if(!f.isConnected||target.Host!==f.host.value.trim()||target.Port!==Number(f.port.value))return;
+    fingerprint=result.fingerprint;
+    $("host-key").textContent=t("请核对 SSH 指纹：","Verify SSH fingerprint: ")+fingerprint;
+    showHelp(t("请核对上方的 SSH 指纹，确认无误后再部署。","Verify the SSH fingerprint above before deploying."));
+    submitLabel();
+  }
+  async function saveNode(local,target,data){
+    const checking=!local&&!fingerprint;
+    const controls=[$("close"),...f.querySelectorAll("input:enabled,button:enabled")];
+    controls.forEach(el=>el.disabled=true);
+    submit.setAttribute("aria-busy","true");
+    submit.textContent=checking?t("获取指纹中","Checking SSH"):local?t("保存中","Saving"):t("部署中","Deploying");
+    showHelp(checking?t("正在连接服务器，获取 SSH 指纹…","Connecting to retrieve the SSH fingerprint…"):
+      local?t("正在保存本机节点，请稍候。","Saving the local node…"):
+      t("已提交部署请求，首次部署可能需要几分钟。请保持页面打开。","Deployment requested. Initial setup may take a few minutes. Keep this page open."));
+    const elapsed=document.createElement("span");
+    elapsed.setAttribute("aria-hidden","true");
+    submit.append(elapsed);
+    const start=performance.now();
+    function tick(){
+      const seconds=Math.floor((performance.now()-start)/1000);
+      elapsed.textContent=String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0");
+    }
+    tick();
+    const interval=setInterval(tick,1000);
+    submit.scrollIntoView({block:"nearest"});
     try{
-      const res=await fetch("/api/remote/key",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(target)});
-      if(!res.ok) throw Error(await res.text());
-      const result=await res.json();
-      if(target.Host!==f.host.value.trim()||target.Port!==Number(f.port.value))return;
-      fingerprint=result.fingerprint;
-      $("host-key").textContent=t("请核对 SSH 指纹：","Verify SSH fingerprint: ")+fingerprint;
+      if(checking) return await verifyKey(target);
+      // Allow for the server's ten-minute deployment deadline and final network check.
+      if(local) await request("node",data,60000);
+      else await request("remote/save",{...target,...data,ID:n?.id||"",Fingerprint:fingerprint,Password:f.pass.value},11*60*1000);
+      afterSave(local?t("本机节点已保存","Local node saved"):t("节点已部署并保存","Node deployed and saved"));
+    }catch(e){
+      if(!f.isConnected) return;
+      const failed=checking?t("获取 SSH 指纹失败","Could not get SSH fingerprint"):local?t("保存失败","Save failed"):t("部署失败","Deployment failed");
+      if(!checking && (e instanceof TypeError || e instanceof SyntaxError || e.name==="TimeoutError" || e.status>=500)){
+        showHelp(t("未收到确认，请先刷新节点列表，核实结果后再重试。","Could not confirm the result. Refresh the node list before retrying."),true);
+      }else showHelp([failed,nodeError(e)].filter(Boolean).join(" · "),true);
+    }finally{
+      clearInterval(interval);
+      controls.forEach(el=>el.disabled=false);
+      submit.removeAttribute("aria-busy");
       submitLabel();
-    }finally{submit.disabled=false;}
+      if(f.isConnected && $("dialog").open) submit.scrollIntoView({block:"nearest"});
+    }
   }
   mode(); f.mode.onchange=mode;
   const test=$("test-target");
@@ -288,13 +351,18 @@ function editNode(n) {
     const local=f.mode.value==="local", status=$("target-status");
     const Reality={target:targetValue(),port:Number(f.realityPort.value)};
     const target={Host:f.host.value.trim(),Port:Number(f.port.value)};
-    test.disabled=true;
+    test.disabled=submit.disabled=true;
     try{
-      if(!local&&!fingerprint){await verifyKey(target);status.textContent=t("核对上方 SSH 指纹后再次点击测试。","Verify the SSH fingerprint above, then test again.");return;}
+      if(!local&&!fingerprint){
+        status.textContent=t("正在获取 SSH 指纹…","Retrieving the SSH fingerprint…");
+        await verifyKey(target);
+        status.textContent=t("核对上方 SSH 指纹后再次点击测试。","Verify the SSH fingerprint above, then test again.");
+        return;
+      }
       status.textContent=t("正在测试目标…","Checking target…");
       await realityProbe(local?"node/target":"remote/target",{...target,Reality,ID:n?.id||"",Fingerprint:fingerprint,Password:local?"":f.pass.value});
       status.textContent=Reality.target+" · TLS 1.3 / HTTP/2 ✓";
-    }catch(e){status.textContent=e.message;}finally{test.disabled=false;}
+    }catch(e){status.textContent=nodeError(e);}finally{test.disabled=submit.disabled=false;}
   };
   if(n) $("remove").onclick=()=>{
     if(live&&!n.local&&!f.pass.value){f.pass.reportValidity();return;}
@@ -302,23 +370,15 @@ function editNode(n) {
   };
   f.onsubmit=async event=>{
     event.preventDefault();
+    if(submit.disabled) return;
     const local=f.mode.value==="local";
     const name=f.elements.namedItem("name").value.trim();
     const host=local?(n?.local?n.host:"127.0.0.1"):f.host.value.trim();
     const lines=[...f.querySelectorAll("[name=line]:checked")].map(input=>Number(input.value));
     const Reality=lines.includes(1)?{target:targetValue(),port:Number(f.realityPort.value)}:undefined;
-    if(!lines.length || !name || !host) return notice(t("请填写名称、地址并选择协议","Enter a name, address and protocol"));
-    if(local && nodes.some(other=>other.local && other!==n)) return notice(t("本机已经在节点列表中","The panel host is already listed"));
-    if(live && !local){
-      const target={Host:host,Port:Number(f.port.value)};
-      if(!fingerprint){
-        try{await verifyKey(target);}catch(e){notice(e.message);}
-        return;
-      }
-      $("node-help").textContent=t("正在连接、检测配置并启动服务，请稍候。","Connecting, checking the configuration and starting the service…");
-      return saveLive("remote/save",{...target,Reality,ID:n?.id||"",Name:name,Lines:lines.map(String),Fingerprint:fingerprint,Password:f.pass.value},afterSave);
-    }
-    if(live) return saveLive("node",{Reality,Name:name,Lines:lines.map(String)},afterSave);
+    if(!lines.length || !name || !host) return showHelp(t("请填写名称、地址并选择协议","Enter a name, address and protocol"),true);
+    if(local && nodes.some(other=>other.local && other!==n)) return showHelp(t("本机已经在节点列表中","The panel host is already listed"),true);
+    if(live) return saveNode(local,{Host:host,Port:Number(f.port.value)},{Reality,Name:name,Lines:lines.map(String)});
     const item=n||{id:"node-"+(++sequence)};
     if(!n || Boolean(n.local)!==local || n.host!==host) item.online=null;
     Object.assign(item,{reality:Reality||item.reality,name,host,local,port:Number(f.port.value),user:f.user.value,lines});
@@ -456,7 +516,7 @@ function editAccount(password) {
     notice(password?t("演示密码已更新","Demo password updated"):t("用户名已更新","Username updated"));
   };
 }
-$("dialog").addEventListener("cancel",e=>{if(live&&!signedIn)e.preventDefault();});
+$("dialog").addEventListener("cancel",e=>{if((live&&!signedIn)||$("close").disabled)e.preventDefault();});
 $("account").onclick=accountHome;
 $("domain-form").onsubmit=configureDomain;
 $("create").onclick=()=>isSubs()?editSub():editNode();
@@ -472,7 +532,7 @@ $("list").onclick=event=>{
   if(isSubs()) showSub(subs.find(s=>s.id===id));
   else showNode(nodes.find(n=>n.id===id));
 };
-window.addEventListener("hashchange",()=>{if(live && signedIn!==true){if(signedIn===false) loginForm();return;}$("dialog").close();$("search").value="";renderPage();});
+window.addEventListener("hashchange",()=>{if(live && signedIn!==true){if(signedIn===false) loginForm();return;}if(!$("close").disabled) $("dialog").close();$("search").value="";renderPage();});
 if(live){nodes.length=subs.length=0;}
 renderPage();
 async function restoreSession() {

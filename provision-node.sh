@@ -11,8 +11,12 @@ flock -w 30 9
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 printf '%s' "$NODE_CONFIG" | base64 -d > "$scratch/node.json"
+certdir=$etc/acme/live/node
+certificate_matches_node() {
+  openssl verify -verify_ip "$NODE_HOST" -untrusted "$certdir/chain.pem" "$certdir/cert.pem"
+}
 if cmp -s "$scratch/node.json" "$etc/node.json" && systemctl is-active --quiet easynodedeck-node && systemctl is-enabled --quiet easynodedeck-node; then
-  if [[ $WITH_TLS == false ]] || { systemctl is-active --quiet easynodedeck-node-renew.timer && openssl x509 -checkend 43200 -noout -in "$etc/acme/live/node/fullchain.pem"; }; then
+  if [[ $WITH_TLS == false ]] || { systemctl is-active --quiet easynodedeck-node-renew.timer && certificate_matches_node && openssl x509 -checkend 43200 -noout -in "$certdir/fullchain.pem"; }; then
     echo "Existing node configuration active; skipped installation"
     exit 0
   fi
@@ -35,7 +39,6 @@ elif [[ ! -x $core ]]; then
   mv "$core.new" "$core"
 fi
 id easynodedeck-node >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin easynodedeck-node
-certdir=$etc/acme/live/node
 if [[ $WITH_TLS == true ]]; then
   acme=$root/acme
   if [[ ! -x "$acme/bin/certbot" ]]; then
@@ -47,7 +50,8 @@ if [[ $WITH_TLS == true ]]; then
   fi
   "$acme/bin/certbot" certonly --config-dir "$etc/acme" --work-dir "$etc/acme-work" --logs-dir "$etc/acme-logs" \
     --standalone --cert-name node --ip-address "$NODE_HOST" --preferred-profile shortlived \
-    --non-interactive --agree-tos --register-unsafely-without-email --keep-until-expiring
+    --non-interactive --agree-tos --register-unsafely-without-email --keep-until-expiring --renew-with-new-domains
+  certificate_matches_node
   cat > /etc/systemd/system/easynodedeck-node-renew.service <<UNIT
 [Unit]
 Description=Renew EasyNode remote node certificate
@@ -110,7 +114,8 @@ else
   fi
 fi
 printf '[Install]\nWantedBy=multi-user.target\n' >> "$scratch/unit"
-if ! cmp -s "$scratch/unit" "$unit" || ! cmp -s "$scratch/node.json" "$etc/node.json" || ! systemctl is-active --quiet easynodedeck-node; then
+# systemd loads the certificate at service start. An IP change can leave both files identical.
+if [[ $WITH_TLS == true ]] || ! cmp -s "$scratch/unit" "$unit" || ! cmp -s "$scratch/node.json" "$etc/node.json" || ! systemctl is-active --quiet easynodedeck-node; then
   if [[ -f "$unit" && -f "$etc/node.json" ]]; then cp "$unit" "$scratch/old-unit"; cp "$etc/node.json" "$scratch/old-config"; fi
   install -m 0600 "$scratch/node.json" "$etc/node.new" && mv "$etc/node.new" "$etc/node.json"
   install -m 0644 "$scratch/unit" "$unit.new" && mv "$unit.new" "$unit"

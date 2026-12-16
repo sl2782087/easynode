@@ -33,8 +33,9 @@ type Remote struct {
 }
 
 type portCheck struct {
-	at time.Time
-	ok bool
+	host string
+	at   time.Time
+	ok   bool
 }
 
 // Probe the configured TCP listeners outside the state lock. For UDP-only nodes
@@ -45,7 +46,7 @@ func (a *App) monitorRemotes() {
 		remotes := slices.Clone(a.state.Remotes)
 		a.Unlock()
 		for _, r := range remotes {
-			result := portCheck{ok: true}
+			result := portCheck{host: r.Host, ok: true}
 			for _, p := range r.Node.Lines {
 				if p == 2 {
 					continue
@@ -154,6 +155,41 @@ fi
 cat identity.json
 `
 
+// An edited node keeps its ID even when its address changes. Never redirect a
+// deletion to a different endpoint or accept a replacement SSH key on edit.
+func (s State) remoteFor(path string, in input) (int, Remote, error) {
+	index := slices.IndexFunc(s.Remotes, func(r Remote) bool {
+		if in.ID != "" {
+			return r.ID == in.ID
+		}
+		return r.Host == in.Host
+	})
+	var remote Remote
+	if index >= 0 {
+		remote = s.Remotes[index]
+		if path == "remote/delete" && (remote.Host != in.Host || remote.Port != in.Port) {
+			return -1, Remote{}, errors.New("Remote node address changed; refresh the node list")
+		}
+		if remote.Fingerprint != in.Fingerprint {
+			return -1, Remote{}, errors.New("Saved SSH host key does not match")
+		}
+	} else if in.ID != "" || path == "remote/delete" {
+		return -1, Remote{}, errors.New("Unknown remote node")
+	}
+	for i, other := range s.Remotes {
+		if i == index {
+			continue
+		}
+		if other.Host == in.Host {
+			return -1, Remote{}, errors.New("This IP address belongs to another node")
+		}
+		if path == "remote/save" && other.Node.Name == strings.TrimSpace(in.Name) {
+			return -1, Remote{}, errors.New("Choose a unique remote node name")
+		}
+	}
+	return index, remote, nil
+}
+
 func (a *App) manageRemote(path string, in input) (object, error) {
 	ip, err := netip.ParseAddr(in.Host)
 	if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() || in.Port < 1 || in.Port > 65535 || in.Host == a.host || in.Host == a.displayIP {
@@ -174,24 +210,13 @@ func (a *App) manageRemote(path string, in input) (object, error) {
 	}
 	defer a.remoteDeploy.Unlock()
 	a.Lock()
-	index := slices.IndexFunc(a.state.Remotes, func(r Remote) bool { return r.Host == in.Host })
-	duplicateName := slices.ContainsFunc(a.state.Remotes, func(r Remote) bool { return r.Host != in.Host && r.Node.Name == strings.TrimSpace(in.Name) })
-	var remote Remote
-	if index >= 0 {
-		remote = a.state.Remotes[index]
-	}
+	index, remote, err := a.state.remoteFor(path, in)
 	a.Unlock()
-	if in.ID != "" && remote.ID != in.ID {
-		return nil, errors.New("Remote node identity mismatch")
-	}
-	if remote.ID != "" && remote.Fingerprint != in.Fingerprint {
-		return nil, errors.New("Saved SSH host key does not match")
+	if err != nil {
+		return nil, err
 	}
 	var lines []int
 	if path == "remote/save" {
-		if duplicateName {
-			return nil, errors.New("Choose a unique remote node name")
-		}
 		if !validName(in.Name) || len(in.Lines) == 0 {
 			return nil, errors.New("Choose a name and protocols")
 		}
@@ -214,8 +239,6 @@ func (a *App) manageRemote(path string, in input) (object, error) {
 			}
 			remote.SNI, remote.Ports[1] = settings.Target, settings.Port
 		}
-	} else if path == "remote/delete" && remote.ID == "" {
-		return nil, errors.New("Unknown remote node")
 	}
 	client, fp, err := connectRemote(in, false)
 	if err != nil {
@@ -240,6 +263,18 @@ if test -f /etc/systemd/system/easynodedeck-node-renew.timer; then systemctl dis
 			return nil, err
 		}
 	} else {
+		moving := index >= 0 && remote.Host != in.Host
+		var n Node
+		if moving {
+			// A change of IP must not bootstrap a new node on an unrelated machine.
+			raw, err := remoteScript(client, "if test -s /etc/easynodedeck-node/identity.json; then cat /etc/easynodedeck-node/identity.json; fi")
+			if err != nil {
+				return nil, err
+			}
+			if json.Unmarshal(raw, &n) != nil || n.UUID == "" || n.UUID != remote.Node.UUID {
+				return nil, errors.New("The new IP does not have the original node identity")
+			}
+		}
 		mode := "--prepare-node"
 		if slices.Contains(lines, 2) {
 			mode = "--prepare-node-tls"
@@ -248,17 +283,21 @@ if test -f /etc/systemd/system/easynodedeck-node-renew.timer; then systemctl dis
 		if _, err = remoteScript(client, "umask 077\nexec >>/var/log/easynodedeck-node-install.log 2>&1\nset -- "+mode+"\n"+panelInstaller); err != nil {
 			return nil, err
 		}
-		seed, err := newNode()
-		if err != nil {
-			return nil, err
+		if !moving {
+			seed, err := newNode()
+			if err != nil {
+				return nil, err
+			}
+			b, _ := json.Marshal(seed)
+			raw, err := remoteScript(client, strings.Replace(identityScript, "SEED_BASE64", base64.StdEncoding.EncodeToString(b), 1))
+			if err != nil {
+				return nil, err
+			}
+			if json.Unmarshal(raw, &n) != nil {
+				return nil, errors.New("Invalid saved node identity")
+			}
 		}
-		b, _ := json.Marshal(seed)
-		raw, err := remoteScript(client, strings.Replace(identityScript, "SEED_BASE64", base64.StdEncoding.EncodeToString(b), 1))
-		if err != nil {
-			return nil, err
-		}
-		var n Node
-		if json.Unmarshal(raw, &n) != nil || n.UUID == "" || n.SS == "" || n.Private == "" || n.Public == "" || n.HY == "" {
+		if n.UUID == "" || n.SS == "" || n.Private == "" || n.Public == "" || n.HY == "" {
 			return nil, errors.New("Invalid saved node identity")
 		}
 		n.Name = strings.TrimSpace(in.Name)
@@ -283,13 +322,18 @@ if test -f /etc/systemd/system/easynodedeck-node-renew.timer; then systemctl dis
 	}
 	a.Lock()
 	defer a.Unlock()
-	state := a.state
+	return nil, a.save(a.state.withRemote(index, remote, path == "remote/delete"))
+}
+
+func (state State) withRemote(index int, remote Remote, remove bool) State {
 	state.Remotes = slices.Clone(state.Remotes)
-	if path == "remote/delete" {
+	remote.Node.Network = nil
+	if remove {
 		state.Remotes = slices.Delete(state.Remotes, index, index+1)
 	} else if index >= 0 {
-		if prev := state.Remotes[index].Node; state.Remotes[index].SNI == remote.SNI && state.Remotes[index].Ports == remote.Ports && prev.UUID == remote.Node.UUID && slices.Equal(prev.Lines, remote.Node.Lines) {
-			remote.Node.Network = prev.Network
+		prev := state.Remotes[index]
+		if prev.Host == remote.Host && prev.SNI == remote.SNI && prev.Ports == remote.Ports && prev.Node.UUID == remote.Node.UUID && slices.Equal(prev.Node.Lines, remote.Node.Lines) {
+			remote.Node.Network = prev.Node.Network
 		}
 		state.Remotes[index] = remote
 	} else {
@@ -299,5 +343,5 @@ if test -f /etc/systemd/system/easynodedeck-node-renew.timer; then systemctl dis
 	for i, sub := range state.Subs {
 		state.Subs[i].Lines = slices.DeleteFunc(slices.Clone(sub.Lines), func(l string) bool { return !state.hasLine(l) })
 	}
-	return nil, a.save(state)
+	return state
 }

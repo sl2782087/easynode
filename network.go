@@ -152,7 +152,7 @@ func (a *App) refreshNetwork(ctx context.Context, id string) error {
 	a.Lock()
 	defer a.Unlock()
 	current, ok := a.networkTarget(id)
-	if !ok || current.node.UUID != target.node.UUID || current.ports != target.ports || current.sni != target.sni || !slices.Equal(current.node.Lines, target.node.Lines) {
+	if !ok || current.host != target.host || current.node.UUID != target.node.UUID || current.ports != target.ports || current.sni != target.sni || !slices.Equal(current.node.Lines, target.node.Lines) {
 		return errors.New("节点已变更 / Node changed")
 	}
 	state := a.state

@@ -39,7 +39,7 @@ Start with a Linux VPS with a public IPv4 address, root access, Bash and curl. A
 **1. Install the panel.** Run this command on the VPS.
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.4/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.5/install.sh)
 ```
 
 Press Enter if the suggested public IP is correct, or enter a domain that already points to this server. When installation finishes, the terminal prints the HTTPS URL and your admin credentials.
@@ -59,6 +59,12 @@ Choose **Add node → Remote server** in the same panel. Enter its public IPv4 a
 The button shows **Deploying** and the elapsed time. Keep the page open while you wait. Initial setup may take a few minutes. The node list refreshes on success. If deployment fails, the error stays above the button. If the connection drops, reload the page and check the node list before retrying.
 
 The node list identifies the panel host, remote nodes and their egress regions. Open a node to see its egress IP, network name, ASN and reverse DNS. The panel queries the free Ping0 endpoint through the node and caches the result. Choose **Check again** for a fresh reading.
+
+### When a remote server changes its IP
+
+Open the existing node, choose **Edit node** and enter its new public IPv4 address. Update the SSH port if needed. Choose **Check SSH fingerprint**. This check needs no password. Once the fingerprint matches, enter the SSH password and choose **Deploy and save**. If Hysteria 2 is enabled, allow TCP port 80 on the new IP for certificate issuance.
+
+The node and its subscription URLs stay the same. Refresh your subscriptions in the client after saving. This process is for the same server at a new address. If the SSH fingerprint or node identity differs, the panel stops the update so you can verify the server.
 
 ### Per-node REALITY settings
 

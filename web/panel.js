@@ -223,6 +223,10 @@ function nodeError(error){
     case "SSH handshake or password authentication failed": return "SSH 握手或认证失败，请检查 SSH 服务和 root 密码。";
     case "Enter a remote public IPv4 address and SSH port": return "请填写远程服务器的公网 IPv4 地址和 SSH 端口。";
     case "Another deployment is in progress": return "已有部署任务正在进行，请稍后再试。";
+    case "This IP address belongs to another node": return "该 IP 已被其他节点使用，请检查服务器地址。";
+    case "The new IP does not have the original node identity": return "新地址上找不到原节点的身份信息。请确认是同一台服务器。";
+    case "Remote node address changed; refresh the node list": return "节点地址已变更，请刷新节点列表后重试。";
+    case "Unknown remote node": return "找不到原节点，请刷新节点列表。";
     case "Saved SSH host key does not match":
     case "SSH host key changed; verify the host": return "SSH 指纹已变化，请先核实服务器身份。";
   }
@@ -252,11 +256,13 @@ function editNode(n) {
     {value:"local",label:t("本机","Panel host"),disabled:!n && hasLocal}
   ],n ? (n.local?"local":"remote") : hasLocal?"remote":"local");
   f.mode.disabled=Boolean(n);
-  f.host.readOnly=Boolean(n);
+  f.host.readOnly=Boolean(n?.local);
   f.user.readOnly=live;
   let fingerprint=n?.fingerprint||"";
   const submit=f.querySelector(".primary"), help=$("node-help");
+  const changedEndpoint=()=>n&&!n.local&&(f.host.value.trim()!==n.host||Number(f.port.value)!==(n.port||22));
   function submitLabel(){
+    f.pass.required=live&&f.mode.value==="remote"&&Boolean(fingerprint);
     submit.textContent=!live?t("保存预览","Save preview"):f.mode.value==="local"?t("保存节点","Save node"):fingerprint?t("部署并保存","Deploy and save"):t("核对 SSH 指纹","Check SSH fingerprint");
   }
   function showHelp(message,failed=false){
@@ -264,7 +270,15 @@ function editNode(n) {
     if(help.textContent!==message) help.textContent=message;
   }
   function resetKey(){
-    if(!n){fingerprint="";$("host-key").textContent="";showHelp(remoteHint);}
+    const changed=changedEndpoint();
+    fingerprint=changed?"":n?.fingerprint||"";
+    if(n) $("remove").disabled=Boolean(changed);
+    if($("target-status")) $("target-status").textContent="";
+    $("host-key").textContent=live&&changed?t(
+      "原地址 "+n.host+":"+n.port+"。新地址的 SSH 指纹必须与原节点一致。",
+      "Previous address: "+n.host+":"+n.port+". The SSH fingerprint must match the original node."
+    ):"";
+    showHelp(live&&changed?t("先核对 SSH 指纹，无需填写密码。原订阅链接会保留。","Check the SSH fingerprint first. No password is needed for this check. Subscription URLs stay the same."):remoteHint);
     submitLabel();
   }
   const remoteHint=live?t("使用 root 登录，仅在本次部署中使用 SSH 密码。","SSH uses root and the password is used for this operation only."):t("示例数据仅在当前页面保留。","Changes last until reload.");
@@ -293,16 +307,19 @@ function editNode(n) {
     $("remote").hidden=local;
     f.host.required=!local;
     f.port.disabled=local;
-    f.pass.required=live&&!local;
     showHelp(live&&local?t("使用独立的本机节点服务。","Uses a dedicated local service."):remoteHint);
     submitLabel();
   }
   async function verifyKey(target){
+    if(n&&nodes.some(other=>other.id!==n.id&&!other.local&&other.host===target.Host)){
+      throw Error("This IP address belongs to another node");
+    }
     const result=await fetchJSON("remote/key",target,60000);
     if(!f.isConnected||target.Host!==f.host.value.trim()||target.Port!==Number(f.port.value))return;
+    if(n&&result.fingerprint!==n.fingerprint) throw Error("Saved SSH host key does not match");
     fingerprint=result.fingerprint;
-    $("host-key").textContent=t("请核对 SSH 指纹：","Verify SSH fingerprint: ")+fingerprint;
-    showHelp(t("请核对上方的 SSH 指纹，确认无误后再部署。","Verify the SSH fingerprint above before deploying."));
+    $("host-key").textContent=(n?t("与原节点的 SSH 指纹一致：","SSH fingerprint matches the original node: "):t("请核对 SSH 指纹：","Verify SSH fingerprint: "))+fingerprint;
+    showHelp(n?t("指纹一致。填写 SSH 密码后部署，保存后请在客户端刷新原订阅。","Fingerprint matched. Enter the SSH password to deploy, then refresh your subscription in the client."):t("请核对上方的 SSH 指纹，确认无误后再部署。","Verify the SSH fingerprint above before deploying."));
     submitLabel();
   }
   async function saveNode(local,target,data){
@@ -330,7 +347,7 @@ function editNode(n) {
       // Allow for the server's ten-minute deployment deadline and final network check.
       if(local) await request("node",data,60000);
       else await request("remote/save",{...target,...data,ID:n?.id||"",Fingerprint:fingerprint,Password:f.pass.value},11*60*1000);
-      afterSave(local?t("本机节点已保存","Local node saved"):t("节点已部署并保存","Node deployed and saved"));
+      afterSave(changedEndpoint()?t("节点地址已更新，请刷新原订阅","Node address updated. Refresh your subscription."):local?t("本机节点已保存","Local node saved"):t("节点已部署并保存","Node deployed and saved"));
     }catch(e){
       if(!f.isConnected) return;
       const failed=checking?t("获取 SSH 指纹失败","Could not get SSH fingerprint"):local?t("保存失败","Save failed"):t("部署失败","Deployment failed");
@@ -356,9 +373,10 @@ function editNode(n) {
       if(!local&&!fingerprint){
         status.textContent=t("正在获取 SSH 指纹…","Retrieving the SSH fingerprint…");
         await verifyKey(target);
-        status.textContent=t("核对上方 SSH 指纹后再次点击测试。","Verify the SSH fingerprint above, then test again.");
+        if(fingerprint) status.textContent=t("核对上方 SSH 指纹后再次点击测试。","Verify the SSH fingerprint above, then test again.");
         return;
       }
+      if(!local&&!f.pass.reportValidity()) return;
       status.textContent=t("正在测试目标…","Checking target…");
       await realityProbe(local?"node/target":"remote/target",{...target,Reality,ID:n?.id||"",Fingerprint:fingerprint,Password:local?"":f.pass.value});
       status.textContent=Reality.target+" · TLS 1.3 / HTTP/2 ✓";
@@ -380,7 +398,7 @@ function editNode(n) {
     if(local && nodes.some(other=>other.local && other!==n)) return showHelp(t("本机已经在节点列表中","The panel host is already listed"),true);
     if(live) return saveNode(local,{Host:host,Port:Number(f.port.value)},{Reality,Name:name,Lines:lines.map(String)});
     const item=n||{id:"node-"+(++sequence)};
-    if(!n || Boolean(n.local)!==local || n.host!==host) item.online=null;
+    if(!n || Boolean(n.local)!==local || n.host!==host){item.online=null;delete item.network;}
     Object.assign(item,{reality:Reality||item.reality,name,host,local,port:Number(f.port.value),user:f.user.value,lines});
     if (!n) nodes.push(item);
     pruneLines();

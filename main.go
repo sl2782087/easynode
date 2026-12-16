@@ -378,7 +378,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if time.Since(remote.Checked) < 5*time.Minute {
 			online = true
 		}
-		if result, ok := a.reachability[remote.ID]; ok && result.at.After(checked) {
+		if result, ok := a.reachability[remote.ID]; ok && result.host == remote.Host && result.at.After(checked) {
 			online, checked, probe = result.ok, result.at, "tcp"
 		}
 		nodes = append(nodes, object{"reality": RealitySettings{remote.SNI, remote.Ports[1]}, "id": remote.ID, "name": remote.Node.Name, "host": remote.Host, "port": remote.Port, "user": "root", "local": false, "online": online, "checked": checked, "probe": probe, "fingerprint": remote.Fingerprint, "network": remote.Node.Network, "lines": remote.Node.Lines})

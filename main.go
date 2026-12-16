@@ -167,6 +167,7 @@ func (a *App) serveSubscription(w http.ResponseWriter, r *http.Request) {
 
 type input struct {
 	Reality                           *RealitySettings
+	Rebind                            *remoteBinding
 	User, Password, Current, Name, ID string
 	Host, Fingerprint                 string
 	Port                              int

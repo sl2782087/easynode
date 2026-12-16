@@ -225,10 +225,11 @@ function nodeError(error){
     case "Another deployment is in progress": return "已有部署任务正在进行，请稍后再试。";
     case "This IP address belongs to another node": return "该 IP 已被其他节点使用，请检查服务器地址。";
     case "The new IP does not have the original node identity": return "新地址上找不到原节点的身份信息。请确认是同一台服务器。";
+    case "Invalid saved node identity": return "远程节点身份文件缺失或损坏。已停止部署，请先检查远程节点配置。";
     case "Remote node address changed; refresh the node list": return "节点地址已变更，请刷新节点列表后重试。";
     case "Unknown remote node": return "找不到原节点，请刷新节点列表。";
-    case "Saved SSH host key does not match":
-    case "SSH host key changed; verify the host": return "SSH 指纹已变化，请先核实服务器身份。";
+    case "Saved SSH host key does not match": return "面板保存的 SSH 指纹已更新，请刷新节点列表。";
+    case "SSH host key changed; verify the host": return "连接时 SSH 指纹变了，未发送密码。请重新核对指纹。";
   }
   if(message.startsWith("SSH connection to ")) return "无法连接 SSH，请检查服务器地址和端口。";
   return message;
@@ -239,6 +240,15 @@ function editNode(n) {
     '<label>'+t("部署位置","Location")+'<button type="button" name="mode"></button></label>'+
     '<div id="remote" class="form-stack"><div class="pair">'+field(t("服务器地址","Server address"),"host",n?.host||'','placeholder="203.0.113.10" maxlength="253"')+field(t("SSH 端口","SSH port"),"port",n?.port||22,'type="number" min="1" max="65535" required')+'</div>'+
     field(t("SSH 用户名","SSH username"),"user",n?.user||"root",'maxlength="60"')+
+    `<section id="key-review" class="form-stack" hidden>
+      <strong class="warn">${t("SSH 指纹已变化","SSH fingerprint changed")}</strong>
+      <div><small id="old-address"></small><code id="old-key"></code></div>
+      <div><small id="new-address"></small><code id="new-key"></code></div>
+      <small>${t("请在服务商的网页控制台运行以下命令，确认其中一条 SHA256 指纹与新指纹完全一致。若不一致，请勿输入密码。","Run this in your VPS provider’s console. One SHA256 fingerprint must match the new key exactly. If none match, do not enter your password.")}</small>
+      <code>for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f" -E sha256; done</code>
+      <small>${t("如原节点仍在，将沿用原配置。空白服务器将生成新的线路凭据。订阅链接不变，旧服务器上的服务不会自动停止。","The original node keeps its credentials. A blank server gets new ones. Subscription URLs stay the same. This does not stop services on the old server.")}</small>
+      <label class="choice"><input type="checkbox" name="confirmKey">${t("我已在服务商控制台核对新指纹，确认重新绑定","I verified the new fingerprint in the provider console and approve rebinding")}</label>
+    </section>`+
     field(t("SSH 密码","SSH password"),"pass","",live?'type="password" autocomplete="off"':"disabled placeholder='"+t("预览模式无需凭据","Credentials disabled in preview")+"'")+
     '<small id="host-key" aria-live="polite"></small></div>'+
     '<fieldset><legend>'+t("协议线路","Connections")+'</legend>'+protocols.map((p,i)=>'<label class="choice"><input name="line" type="checkbox" value="'+i+'" '+((n?.lines||[1]).includes(i)?"checked":"")+'>'+p+'</label>').join("")+'</fieldset>'+
@@ -258,31 +268,47 @@ function editNode(n) {
   f.mode.disabled=Boolean(n);
   f.host.readOnly=Boolean(n?.local);
   f.user.readOnly=live;
-  let fingerprint=n?.fingerprint||"";
-  const submit=f.querySelector(".primary"), help=$("node-help");
+  let fingerprint=n?.fingerprint||"", testing=false;
+  const submit=f.querySelector(".primary"), help=$("node-help"), review=$("key-review"), test=$("test-target");
   const changedEndpoint=()=>n&&!n.local&&(f.host.value.trim()!==n.host||Number(f.port.value)!==(n.port||22));
+  const rebinding=()=>Boolean(n&&!n.local&&fingerprint&&fingerprint!==n.fingerprint);
   function submitLabel(){
-    f.pass.required=live&&f.mode.value==="remote"&&Boolean(fingerprint);
-    submit.textContent=!live?t("保存预览","Save preview"):f.mode.value==="local"?t("保存节点","Save node"):fingerprint?t("部署并保存","Deploy and save"):t("核对 SSH 指纹","Check SSH fingerprint");
+    const rebind=rebinding(), pending=rebind&&!f.confirmKey.checked;
+    review.hidden=!rebind;
+    f.pass.disabled=!live||pending;
+    f.pass.required=live&&f.mode.value==="remote"&&Boolean(fingerprint)&&!pending;
+    if(n) $("remove").disabled=Boolean(changedEndpoint()||rebind||(live&&!n.local&&!fingerprint));
+    if(test) test.disabled=rebind||testing;
+    submit.disabled=pending||testing;
+    submit.textContent=!live?t("保存预览","Save preview"):
+      f.mode.value==="local"?t("保存节点","Save node"):
+      rebind?t("重新绑定并部署","Rebind and deploy"):
+      fingerprint?t("部署并保存","Deploy and save"):t("核对 SSH 指纹","Check SSH fingerprint");
   }
   function showHelp(message,failed=false){
     help.classList.toggle("warn",failed);
     if(help.textContent!==message) help.textContent=message;
   }
-  function resetKey(){
+  function resetKey(recheck=false){
     const changed=changedEndpoint();
-    fingerprint=changed?"":n?.fingerprint||"";
-    if(n) $("remove").disabled=Boolean(changed);
+    fingerprint=changed||recheck?"":n?.fingerprint||"";
+    if(n||recheck) f.pass.value="";
+    f.confirmKey.checked=false;
     if($("target-status")) $("target-status").textContent="";
     $("host-key").textContent=live&&changed?t(
-      "原地址 "+n.host+":"+n.port+"。新地址的 SSH 指纹必须与原节点一致。",
-      "Previous address: "+n.host+":"+n.port+". The SSH fingerprint must match the original node."
+      "原地址 "+n.host+":"+n.port+"。请核对新地址的 SSH 指纹。",
+      "Previous address: "+n.host+":"+n.port+". Check the new SSH fingerprint."
     ):"";
     showHelp(live&&changed?t("先核对 SSH 指纹，无需填写密码。原订阅链接会保留。","Check the SSH fingerprint first. No password is needed for this check. Subscription URLs stay the same."):remoteHint);
     submitLabel();
   }
   const remoteHint=live?t("使用 root 登录，仅在本次部署中使用 SSH 密码。","SSH uses root and the password is used for this operation only."):t("示例数据仅在当前页面保留。","Changes last until reload.");
-  f.host.oninput=resetKey;f.port.oninput=resetKey;
+  f.host.oninput=f.port.oninput=()=>resetKey();
+  f.confirmKey.onchange=()=>{
+    submitLabel();
+    if(!f.confirmKey.checked) f.pass.value="";
+    showHelp(f.confirmKey.checked?t("输入新服务器的 SSH 密码。部署成功后请刷新原订阅。","Enter the new server’s SSH password. Refresh the existing subscription after deployment."):t("请先核对并确认新指纹，尚未发送密码。","Verify and confirm the new key first. No password has been sent."),!f.confirmKey.checked);
+  };
   function targetValue(){return f.preset.value==="custom"?f.targetName.value.trim():f.preset.value;}
   const advanced=$("reality-options");
   function syncAdvanced(){
@@ -316,11 +342,20 @@ function editNode(n) {
     }
     const result=await fetchJSON("remote/key",target,60000);
     if(!f.isConnected||target.Host!==f.host.value.trim()||target.Port!==Number(f.port.value))return;
-    if(n&&result.fingerprint!==n.fingerprint) throw Error("Saved SSH host key does not match");
     fingerprint=result.fingerprint;
+    if(rebinding()){
+      f.pass.value="";
+      f.confirmKey.checked=false;
+      $("host-key").textContent="";
+      $("old-address").textContent=t("原指纹 · ","Previous · ")+n.host+":"+n.port;
+      $("old-key").textContent=n.fingerprint;
+      $("new-address").textContent=t("新指纹 · ","New · ")+target.Host+":"+target.Port;
+      $("new-key").textContent=fingerprint;
+      showHelp(t("SSH 指纹已变化。请先核对并确认新指纹，尚未发送密码。","SSH fingerprint changed. Verify the new key first. No password has been sent."),true);
+      return;
+    }
     $("host-key").textContent=(n?t("与原节点的 SSH 指纹一致：","SSH fingerprint matches the original node: "):t("请核对 SSH 指纹：","Verify SSH fingerprint: "))+fingerprint;
     showHelp(n?t("指纹一致。填写 SSH 密码后部署，保存后请在客户端刷新原订阅。","Fingerprint matched. Enter the SSH password to deploy, then refresh your subscription in the client."):t("请核对上方的 SSH 指纹，确认无误后再部署。","Verify the SSH fingerprint above before deploying."));
-    submitLabel();
   }
   async function saveNode(local,target,data){
     const checking=!local&&!fingerprint;
@@ -346,10 +381,16 @@ function editNode(n) {
       if(checking) return await verifyKey(target);
       // Allow for the server's ten-minute deployment deadline and final network check.
       if(local) await request("node",data,60000);
-      else await request("remote/save",{...target,...data,ID:n?.id||"",Fingerprint:fingerprint,Password:f.pass.value},11*60*1000);
-      afterSave(changedEndpoint()?t("节点地址已更新，请刷新原订阅","Node address updated. Refresh your subscription."):local?t("本机节点已保存","Local node saved"):t("节点已部署并保存","Node deployed and saved"));
+      else {
+        const Rebind=rebinding()&&f.confirmKey.checked?{Host:n.host,Port:n.port,Fingerprint:n.fingerprint}:undefined;
+        await request("remote/save",{...target,...data,ID:n?.id||"",Fingerprint:fingerprint,Rebind,Password:f.pass.value},11*60*1000);
+      }
+      afterSave(rebinding()?t("节点已重新绑定，请刷新原订阅","Node rebound. Refresh your subscription."):
+        changedEndpoint()?t("节点地址已更新，请刷新原订阅","Node address updated. Refresh your subscription."):
+        local?t("本机节点已保存","Local node saved"):t("节点已部署并保存","Node deployed and saved"));
     }catch(e){
       if(!f.isConnected) return;
+      if(e.message==="SSH host key changed; verify the host") resetKey(true);
       const failed=checking?t("获取 SSH 指纹失败","Could not get SSH fingerprint"):local?t("保存失败","Save failed"):t("部署失败","Deployment failed");
       if(!checking && (e instanceof TypeError || e instanceof SyntaxError || e.name==="TimeoutError" || e.status>=500)){
         showHelp(t("未收到确认，请先刷新节点列表，核实结果后再重试。","Could not confirm the result. Refresh the node list before retrying."),true);
@@ -358,29 +399,39 @@ function editNode(n) {
       clearInterval(interval);
       controls.forEach(el=>el.disabled=false);
       submit.removeAttribute("aria-busy");
-      submitLabel();
-      if(f.isConnected && $("dialog").open) submit.scrollIntoView({block:"nearest"});
+      if(f.isConnected && $("dialog").open){
+        submitLabel();
+        (checking&&rebinding()?review:submit).scrollIntoView({block:"nearest"});
+      }
     }
   }
   mode(); f.mode.onchange=mode;
-  const test=$("test-target");
   if(test)test.onclick=async()=>{
     const local=f.mode.value==="local", status=$("target-status");
     const Reality={target:targetValue(),port:Number(f.realityPort.value)};
     const target={Host:f.host.value.trim(),Port:Number(f.port.value)};
-    test.disabled=submit.disabled=true;
+    testing=test.disabled=submit.disabled=true;
     try{
       if(!local&&!fingerprint){
         status.textContent=t("正在获取 SSH 指纹…","Retrieving the SSH fingerprint…");
         await verifyKey(target);
-        if(fingerprint) status.textContent=t("核对上方 SSH 指纹后再次点击测试。","Verify the SSH fingerprint above, then test again.");
+        if(fingerprint) status.textContent=rebinding()?t("请先完成重新绑定，再测试目标。","Rebind the node before testing."):t("核对上方 SSH 指纹后再次点击测试。","Verify the SSH fingerprint above, then test again.");
         return;
       }
       if(!local&&!f.pass.reportValidity()) return;
       status.textContent=t("正在测试目标…","Checking target…");
       await realityProbe(local?"node/target":"remote/target",{...target,Reality,ID:n?.id||"",Fingerprint:fingerprint,Password:local?"":f.pass.value});
       status.textContent=Reality.target+" · TLS 1.3 / HTTP/2 ✓";
-    }catch(e){status.textContent=nodeError(e);}finally{test.disabled=submit.disabled=false;}
+    }catch(e){
+      if(e.message==="SSH host key changed; verify the host") resetKey(true);
+      status.textContent=nodeError(e);
+    }finally{
+      testing=false;
+      if(f.isConnected){
+        submitLabel();
+        if(rebinding()) review.scrollIntoView({block:"nearest"});
+      }
+    }
   };
   if(n) $("remove").onclick=()=>{
     if(live&&!n.local&&!f.pass.value){f.pass.reportValidity();return;}

@@ -39,7 +39,7 @@
 **1. 安装面板。** 在 VPS 上执行下面的命令。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.5/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.6/install.sh)
 ```
 
 提示的公网 IP 正确就按回车，也可以填写已解析到这台 VPS 的域名。安装完成后，终端会打印 HTTPS 地址、用户名和密码。
@@ -64,7 +64,13 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.5/in
 
 打开原节点，选择「编辑节点」，把服务器地址改为新公网 IPv4。如果 SSH 端口也变了，一并修改。点击「核对 SSH 指纹」，这一步无需密码。指纹一致后，输入 SSH 密码并点击「部署并保存」。如果启用了 Hysteria 2，请确保新 IP 的 TCP 80 可用于申请证书。
 
-节点和订阅链接会保留，保存成功后在客户端刷新原订阅即可。此操作适用于同一台服务器更换 IP。若 SSH 指纹或节点身份不一致，面板会停止更新，请先确认服务器身份。
+如果 SSH 指纹变了，面板会显示原指纹和新指纹。请从服务商的网页控制台进入目标服务器，运行下面的命令。只有在其中一条 SHA256 指纹与面板显示的新指纹完全一致时，才勾选确认，输入密码并点击「重新绑定并部署」。如果对不上，请停止操作并联系服务商。
+
+```bash
+for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f" -E sha256; done
+```
+
+重新绑定时，面板会沿用原节点的线路凭据。若服务器已重装且没有节点配置，面板会生成新的线路凭据。若发现其他节点或损坏的身份文件，部署会停止。原订阅链接保持不变，部署成功后在客户端刷新即可。重新绑定不会关闭旧服务器上的服务。
 
 ### 按节点调整 REALITY
 

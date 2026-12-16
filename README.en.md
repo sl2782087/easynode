@@ -39,7 +39,7 @@ Start with a Linux VPS with a public IPv4 address, root access, Bash and curl. A
 **1. Install the panel.** Run this command on the VPS.
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.5/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/sl2782087/easynode/v0.6.6/install.sh)
 ```
 
 Press Enter if the suggested public IP is correct, or enter a domain that already points to this server. When installation finishes, the terminal prints the HTTPS URL and your admin credentials.
@@ -64,7 +64,13 @@ The node list identifies the panel host, remote nodes and their egress regions. 
 
 Open the existing node, choose **Edit node** and enter its new public IPv4 address. Update the SSH port if needed. Choose **Check SSH fingerprint**. This check needs no password. Once the fingerprint matches, enter the SSH password and choose **Deploy and save**. If Hysteria 2 is enabled, allow TCP port 80 on the new IP for certificate issuance.
 
-The node and its subscription URLs stay the same. Refresh your subscriptions in the client after saving. This process is for the same server at a new address. If the SSH fingerprint or node identity differs, the panel stops the update so you can verify the server.
+If the SSH fingerprint has changed, EasyNode displays both the previous and new fingerprints. Run the command below in the target server’s console through your VPS provider. Only if a SHA256 fingerprint matches the new one exactly should you check the confirmation box, enter the SSH password and choose **Rebind and deploy**. If none match, stop and contact your provider.
+
+```bash
+for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f" -E sha256; done
+```
+
+Rebinding keeps the original node’s connection credentials when available. A blank server gets new credentials. Deployment stops if EasyNode finds a different node or a damaged identity file. Your subscription URLs stay the same. Refresh them in the client after deployment. Rebinding does not shut down services on the old server.
 
 ### Per-node REALITY settings
 

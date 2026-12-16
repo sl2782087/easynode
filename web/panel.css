@@ -98,6 +98,12 @@ legend {font-size:13px;color:var(--muted)}
 
 .actions {flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:8px}
 #host-key,#node-help {overflow-wrap:anywhere}
+#key-review {min-width:0;gap:10px;padding:14px;border-radius:14px;border:1px solid #e8c2af55;background:#e8c2af08;scroll-margin:16px}
+#key-review code {display:block;overflow-wrap:anywhere;font-size:12px;user-select:all}
+#key-review>code {background:#070d1840;border-radius:8px;padding:8px}
+#key-review .choice {font-size:13px;padding:4px 0}
+#new-key {color:var(--accent)}
+#editor input:disabled {opacity:.65}
 #node-help.warn {font-size:13px}
 dialog .primary[aria-busy=true] {background:var(--accent);border-color:transparent;color:#162132;font-weight:600;cursor:progress;scroll-margin-bottom:20px;transition:none}
 dialog .primary[aria-busy=true] span {font-variant-numeric:tabular-nums;font-size:13px}

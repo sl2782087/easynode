@@ -155,9 +155,51 @@ fi
 cat identity.json
 `
 
-// An edited node keeps its ID even when its address changes. Never redirect a
-// deletion to a different endpoint or accept a replacement SSH key on edit.
+// Check an existing installation before running any package or service changes.
+// An empty response means a blank host, not a damaged installation.
+const inspectIdentity = `set -eu
+dir=/etc/easynodedeck-node
+if test -s "$dir/identity.json"; then
+  cat "$dir/identity.json"
+elif test -e "$dir/identity.json" || test -e "$dir/node.json" || test -e /etc/systemd/system/easynodedeck-node.service; then
+  echo invalid
+fi`
+
+// A retry after an interrupted deployment can reuse the fresh identity created
+// for this specific panel entry, without adopting another installation.
+type remoteIdentity struct {
+	Node
+	ReboundFor string `json:",omitempty"`
+}
+
+func checkIdentity(raw []byte, original Remote, rebind bool) (Node, error) {
+	if len(raw) == 0 {
+		if rebind {
+			return Node{}, nil // A verified replacement may initialize a blank server.
+		}
+		return Node{}, errors.New("The new IP does not have the original node identity")
+	}
+	var saved remoteIdentity
+	if json.Unmarshal(raw, &saved) != nil || saved.UUID == "" {
+		return Node{}, errors.New("Invalid saved node identity")
+	}
+	if original.ID != "" && saved.UUID != original.Node.UUID && !(rebind && saved.ReboundFor == original.ID) {
+		return Node{}, errors.New("The new IP does not have the original node identity")
+	}
+	return saved.Node, nil
+}
+
+// Sent only when an administrator has verified a different host key. Compare
+// the original binding before connecting so a stale editor cannot replace it.
+type remoteBinding struct {
+	Host, Fingerprint string
+	Port              int
+}
+
 func (s State) remoteFor(path string, in input) (int, Remote, error) {
+	if in.Rebind != nil && (path != "remote/save" || in.ID == "") {
+		return -1, Remote{}, errors.New("Rebinding requires an existing node")
+	}
 	index := slices.IndexFunc(s.Remotes, func(r Remote) bool {
 		if in.ID != "" {
 			return r.ID == in.ID
@@ -170,7 +212,12 @@ func (s State) remoteFor(path string, in input) (int, Remote, error) {
 		if path == "remote/delete" && (remote.Host != in.Host || remote.Port != in.Port) {
 			return -1, Remote{}, errors.New("Remote node address changed; refresh the node list")
 		}
-		if remote.Fingerprint != in.Fingerprint {
+		if in.Rebind != nil {
+			previous := remoteBinding{Host: remote.Host, Port: remote.Port, Fingerprint: remote.Fingerprint}
+			if *in.Rebind != previous || in.Fingerprint == "" || in.Fingerprint == remote.Fingerprint {
+				return -1, Remote{}, errors.New("Remote node address changed; refresh the node list")
+			}
+		} else if remote.Fingerprint != in.Fingerprint {
 			return -1, Remote{}, errors.New("Saved SSH host key does not match")
 		}
 	} else if in.ID != "" || path == "remote/delete" {
@@ -263,16 +310,15 @@ if test -f /etc/systemd/system/easynodedeck-node-renew.timer; then systemctl dis
 			return nil, err
 		}
 	} else {
-		moving := index >= 0 && remote.Host != in.Host
+		rebind := in.Rebind != nil
 		var n Node
-		if moving {
-			// A change of IP must not bootstrap a new node on an unrelated machine.
-			raw, err := remoteScript(client, "if test -s /etc/easynodedeck-node/identity.json; then cat /etc/easynodedeck-node/identity.json; fi")
+		if index >= 0 {
+			raw, err := remoteScript(client, inspectIdentity)
 			if err != nil {
 				return nil, err
 			}
-			if json.Unmarshal(raw, &n) != nil || n.UUID == "" || n.UUID != remote.Node.UUID {
-				return nil, errors.New("The new IP does not have the original node identity")
+			if n, err = checkIdentity(raw, remote, rebind); err != nil {
+				return nil, err
 			}
 		}
 		mode := "--prepare-node"
@@ -283,18 +329,22 @@ if test -f /etc/systemd/system/easynodedeck-node-renew.timer; then systemctl dis
 		if _, err = remoteScript(client, "umask 077\nexec >>/var/log/easynodedeck-node-install.log 2>&1\nset -- "+mode+"\n"+panelInstaller); err != nil {
 			return nil, err
 		}
-		if !moving {
+		if n.UUID == "" {
 			seed, err := newNode()
 			if err != nil {
 				return nil, err
 			}
-			b, _ := json.Marshal(seed)
+			identity := remoteIdentity{Node: *seed}
+			if rebind {
+				identity.ReboundFor = remote.ID
+			}
+			b, _ := json.Marshal(identity)
 			raw, err := remoteScript(client, strings.Replace(identityScript, "SEED_BASE64", base64.StdEncoding.EncodeToString(b), 1))
 			if err != nil {
 				return nil, err
 			}
-			if json.Unmarshal(raw, &n) != nil {
-				return nil, errors.New("Invalid saved node identity")
+			if n, err = checkIdentity(raw, remote, rebind); err != nil {
+				return nil, err
 			}
 		}
 		if n.UUID == "" || n.SS == "" || n.Private == "" || n.Public == "" || n.HY == "" {
